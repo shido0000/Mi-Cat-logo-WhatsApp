@@ -7,8 +7,8 @@ export interface CompressedImageResult {
 
 export function compressImageFile(
   file: File,
-  maxDimension = 720,
-  quality = 0.74
+  maxDimension = 600,
+  initialQuality = 0.72
 ): Promise<CompressedImageResult> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
@@ -46,7 +46,15 @@ export function compressImageFile(
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        let quality = initialQuality;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+        // Keep payload well under Firestore security rule maxLength (180,000 chars)
+        while (dataUrl.length > 155000 && quality > 0.35) {
+          quality = Math.max(0.35, quality - 0.1);
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+
         const base64Length = dataUrl.split(',')[1]?.length ?? 0;
         const sizeBytes = Math.round((base64Length * 3) / 4);
         const sizeKb = Math.max(1, Math.round(sizeBytes / 1024));

@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   Camera,
   Check,
@@ -6,8 +7,11 @@ import {
   ImagePlus,
   KeyRound,
   Lock,
+  LogOut,
+  MessageCircle,
   Pencil,
   Plus,
+  Share2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -21,24 +25,30 @@ import {
 } from '../types';
 import { compressImageFile } from '../lib/image';
 import { generateActivationCode, resolveEffectiveCountry } from '../lib/license';
-import { formatMoney } from '../lib/whatsapp';
+import { getStoreUrl } from '../lib/storeService';
+import { buildWhatsAppUrl, formatMoney } from '../lib/whatsapp';
 import { ProductImage } from './ProductImage';
 
 interface AdminScreenProps {
+  user: User;
+  storeId: string;
   products: Product[];
   settings: BusinessSettings;
   premium: PremiumState;
   initialTab?: 'products' | 'settings';
-  onSaveProduct: (product: Product) => Promise<void>;
+  onSaveProduct: (product: Product, isNew: boolean) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
-  onUpdateSettings: (next: BusinessSettings) => void;
+  onUpdateSettings: (next: BusinessSettings) => Promise<void>;
   onLockAdmin: () => void;
+  onSignOut: () => Promise<void>;
   onGoToPremium: () => void;
 }
 
 type AdminTab = 'products' | 'settings';
 
 export function AdminScreen({
+  user,
+  storeId,
   products,
   settings,
   premium,
@@ -47,12 +57,18 @@ export function AdminScreen({
   onDeleteProduct,
   onUpdateSettings,
   onLockAdmin,
+  onSignOut,
   onGoToPremium,
 }: AdminScreenProps) {
   const [tab, setTab] = useState<AdminTab>(initialTab);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Share link feedback
+  const [copiedStoreUrl, setCopiedStoreUrl] = useState(false);
 
   // Product form state
   const [name, setName] = useState('');
@@ -79,6 +95,26 @@ export function AdminScreen({
   );
 
   const isFreeLimitReached = !premium.isUnlocked && products.length >= FREE_MAX_PRODUCTS;
+
+  const publicStoreUrl = useMemo(() => getStoreUrl(storeId), [storeId]);
+  const shareOnWhatsAppUrl = useMemo(
+    () =>
+      buildWhatsAppUrl(
+        '',
+        `¡Hola! Te comparto nuestro catálogo de ${settings.businessName}. Elige tus productos y envíanos tu pedido por aquí:\n${publicStoreUrl}`
+      ),
+    [settings.businessName, publicStoreUrl]
+  );
+
+  const handleCopyStoreUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(publicStoreUrl);
+      setCopiedStoreUrl(true);
+      setTimeout(() => setCopiedStoreUrl(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const openNewForm = () => {
     if (isFreeLimitReached) return;
@@ -116,7 +152,7 @@ export function AdminScreen({
     setFormError('');
     setCompressing(true);
     try {
-      const result = await compressImageFile(file, 720, 0.74);
+      const result = await compressImageFile(file, 600, 0.72);
       setImageDataUrl(result.dataUrl);
       setImageSizeKb(result.sizeKb);
     } catch (err) {
@@ -150,7 +186,6 @@ export function AdminScreen({
       return;
     }
 
-    // Enforce 1-category limit on Free plan
     if (!premium.isUnlocked) {
       const nextCategories = new Set(
         products
@@ -169,20 +204,28 @@ export function AdminScreen({
 
     const nextProduct: Product = {
       id: editingProduct ? editingProduct.id : `prod-${Date.now()}`,
+      ownerUid: user.uid,
       name: cleanName,
       price: numericPrice,
       category: cleanCategory,
       description: description.trim(),
       imageDataUrl,
-      imageSizeKb,
+      imageSizeKb: imageSizeKb ?? 0,
       createdAt: editingProduct ? editingProduct.createdAt : Date.now(),
     };
 
-    await onSaveProduct(nextProduct);
-    closeForm();
+    setSavingProduct(true);
+    try {
+      await onSaveProduct(nextProduct, !editingProduct);
+      closeForm();
+    } catch {
+      setFormError('No se pudo guardar en la nube. Revisa tu conexión e inténtalo de nuevo.');
+    } finally {
+      setSavingProduct(false);
+    }
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const normalizedPin = draftSettings.adminPin.replace(/\D/g, '').slice(0, 4);
     if (normalizedPin.length !== 4) {
@@ -200,10 +243,17 @@ export function AdminScreen({
       cubaPaymentPhone: draftSettings.cubaPaymentPhone.trim(),
       cubaInstructions: draftSettings.cubaInstructions.trim(),
     };
-    setDraftSettings(cleanSettings);
-    onUpdateSettings(cleanSettings);
-    setSettingsSavedMsg('Ajustes guardados localmente.');
-    setTimeout(() => setSettingsSavedMsg(''), 2800);
+    setSavingSettings(true);
+    try {
+      await onUpdateSettings(cleanSettings);
+      setDraftSettings(cleanSettings);
+      setSettingsSavedMsg('Cambios publicados en la nube.');
+      setTimeout(() => setSettingsSavedMsg(''), 3000);
+    } catch {
+      setSettingsSavedMsg('Error al guardar en la nube. Inténtalo de nuevo.');
+    } finally {
+      setSavingSettings(false);
+    }
   };
 
   const handleGenerateCode = () => {
@@ -232,21 +282,72 @@ export function AdminScreen({
             Administración
           </h1>
           <p className="mt-1 text-sm text-stone-600">
+            {user.email}
+            <span className="mx-1.5" aria-hidden="true">·</span>
             {premium.isUnlocked
-              ? 'Plan Premium activo · Productos y categorías ilimitados'
-              : `Plan Gratis · ${products.length} de ${FREE_MAX_PRODUCTS} productos · ${existingCategories.length} de ${FREE_MAX_CATEGORIES} categoría`}
+              ? 'Plan Premium activo'
+              : `Plan Gratis (${products.length}/${FREE_MAX_PRODUCTS} productos)`}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onLockAdmin}
-          className="min-h-[40px] px-4 rounded-xl bg-[#F3F1EC] text-stone-700 hover:bg-stone-200/80 text-sm font-medium inline-flex items-center justify-center gap-2 self-start sm:self-auto cursor-pointer whitespace-nowrap"
-        >
-          <Lock className="w-4 h-4" />
-          <span>Bloquear</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={onLockAdmin}
+            className="min-h-[40px] px-3.5 rounded-xl bg-[#F3F1EC] text-stone-700 hover:bg-stone-200/80 text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Lock className="w-4 h-4" />
+            <span>Bloquear</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="min-h-[40px] px-3.5 rounded-xl bg-white border border-stone-200 text-stone-600 hover:text-stone-900 hover:bg-stone-50 text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Salir</span>
+          </button>
+        </div>
       </div>
+
+      <section className="mt-5 rounded-2xl bg-[#EBF2EE] border border-[#1B5E42]/20 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold text-[#144832]">
+            {settings.isPublished
+              ? 'Tu catálogo está publicado y cualquiera con este enlace puede pedir'
+              : 'Tu catálogo está oculto al público (actívalo en Ajustes)'}
+          </p>
+          <p className="mt-1 text-sm font-mono text-stone-800 truncate">{publicStoreUrl}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyStoreUrl}
+            className="min-h-[42px] px-4 rounded-xl bg-white text-stone-900 border border-stone-200 text-sm font-medium hover:bg-stone-50 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            {copiedStoreUrl ? (
+              <>
+                <Check className="w-4 h-4 text-[#1B5E42]" />
+                <span>Copiado</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-4 h-4" />
+                <span>Copiar enlace</span>
+              </>
+            )}
+          </button>
+          <a
+            href={shareOnWhatsAppUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[42px] px-4 rounded-xl bg-[#1B5E42] text-white text-sm font-semibold hover:bg-[#144832] inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>Compartir por WhatsApp</span>
+          </a>
+        </div>
+      </section>
 
       <div className="mt-5 flex items-center justify-between gap-3 flex-wrap">
         <div
@@ -423,6 +524,7 @@ export function AdminScreen({
                 <input
                   id="setting-business-name"
                   type="text"
+                  maxLength={80}
                   value={draftSettings.businessName}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, businessName: e.target.value }))
@@ -441,6 +543,7 @@ export function AdminScreen({
                 <input
                   id="setting-whatsapp"
                   type="tel"
+                  maxLength={25}
                   value={draftSettings.whatsappPhone}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, whatsappPhone: e.target.value }))
@@ -494,6 +597,20 @@ export function AdminScreen({
               </div>
             </div>
 
+            <label className="flex items-center gap-3 pt-1 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={draftSettings.isPublished}
+                onChange={(e) =>
+                  setDraftSettings((prev) => ({ ...prev, isPublished: e.target.checked }))
+                }
+                className="w-4.5 h-4.5 rounded border-stone-300 text-[#1B5E42] focus:ring-[#1B5E42]"
+              />
+              <span className="text-sm text-stone-800">
+                Catálogo público (cualquier persona con el enlace puede ver tus productos)
+              </span>
+            </label>
+
             <div className="pt-2">
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
@@ -515,6 +632,7 @@ export function AdminScreen({
               <textarea
                 id="setting-order-template"
                 rows={4}
+                maxLength={800}
                 disabled={!premium.isUnlocked}
                 value={draftSettings.customOrderTemplate}
                 onChange={(e) =>
@@ -582,6 +700,7 @@ export function AdminScreen({
                 <input
                   id="setting-paypal"
                   type="url"
+                  maxLength={300}
                   value={draftSettings.paypalUrl}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, paypalUrl: e.target.value }))
@@ -601,6 +720,7 @@ export function AdminScreen({
                 <input
                   id="setting-cuba-card"
                   type="text"
+                  maxLength={40}
                   value={draftSettings.cubaCardNumber}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, cubaCardNumber: e.target.value }))
@@ -620,6 +740,7 @@ export function AdminScreen({
                 <input
                   id="setting-cuba-phone"
                   type="tel"
+                  maxLength={25}
                   value={draftSettings.cubaPaymentPhone}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, cubaPaymentPhone: e.target.value }))
@@ -639,6 +760,7 @@ export function AdminScreen({
                 <textarea
                   id="setting-cuba-instructions"
                   rows={2}
+                  maxLength={600}
                   value={draftSettings.cubaInstructions}
                   onChange={(e) =>
                     setDraftSettings((prev) => ({ ...prev, cubaInstructions: e.target.value }))
@@ -690,9 +812,10 @@ export function AdminScreen({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <button
               type="submit"
-              className="min-h-[48px] px-6 rounded-xl bg-[#1B5E42] text-white text-sm font-semibold hover:bg-[#144832] transition-colors cursor-pointer"
+              disabled={savingSettings}
+              className="min-h-[48px] px-6 rounded-xl bg-[#1B5E42] text-white text-sm font-semibold hover:bg-[#144832] disabled:opacity-60 transition-colors cursor-pointer"
             >
-              Guardar ajustes
+              {savingSettings ? 'Guardando...' : 'Guardar y publicar cambios'}
             </button>
             {settingsSavedMsg && (
               <p className="text-sm font-medium text-[#1B5E42]" role="status">
@@ -764,8 +887,8 @@ export function AdminScreen({
                       {compressing
                         ? 'Comprimiendo foto...'
                         : imageSizeKb
-                        ? `Guardada en local · ${imageSizeKb} KB comprimidos`
-                        : 'Formato JPEG optimizado para almacenamiento local.'}
+                        ? `Optimizada · ${imageSizeKb} KB`
+                        : 'Formato JPEG ligero para carga rápida.'}
                     </p>
                   </div>
                 </div>
@@ -803,6 +926,7 @@ export function AdminScreen({
                 <input
                   id="prod-name"
                   type="text"
+                  maxLength={100}
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -841,6 +965,7 @@ export function AdminScreen({
                   <input
                     id="prod-category"
                     type="text"
+                    maxLength={50}
                     list="existing-categories"
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
@@ -872,6 +997,7 @@ export function AdminScreen({
                 <input
                   id="prod-desc"
                   type="text"
+                  maxLength={200}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Ej: 180 g · Aroma suave"
@@ -895,10 +1021,14 @@ export function AdminScreen({
                 </button>
                 <button
                   type="submit"
-                  disabled={compressing}
+                  disabled={compressing || savingProduct}
                   className="flex-1 min-h-[48px] rounded-xl bg-[#1B5E42] text-white text-sm font-semibold hover:bg-[#144832] disabled:opacity-60 cursor-pointer"
                 >
-                  {editingProduct ? 'Guardar cambios' : 'Guardar producto'}
+                  {savingProduct
+                    ? 'Guardando...'
+                    : editingProduct
+                    ? 'Guardar cambios'
+                    : 'Guardar producto'}
                 </button>
               </div>
             </form>

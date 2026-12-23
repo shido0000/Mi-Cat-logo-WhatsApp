@@ -1,57 +1,173 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { Award, Settings2, ShoppingBag, Store } from 'lucide-react';
-import { BusinessSettings, CartItem, PremiumState, Product, ScreenId } from './types';
 import {
-  DEFAULT_SETTINGS,
-  loadCart,
-  loadPremium,
-  loadProducts,
-  loadSettings,
-  removeProduct,
-  saveCart,
-  savePremium,
-  saveSettings,
-  upsertProduct,
-} from './lib/storage';
+  BusinessSettings,
+  CartItem,
+  PremiumState,
+  Product,
+  PublicStore,
+  ScreenId,
+} from './types';
+import { auth, googleProvider } from './lib/firebase';
+import { DEFAULT_SETTINGS, INITIAL_PRODUCTS } from './lib/storage';
+import {
+  createCloudStore,
+  deleteCloudProduct,
+  fetchOwnedStore,
+  fetchPrivateSettings,
+  fetchPublishedStores,
+  fetchStoreById,
+  fetchStoreProducts,
+  loadStoreCart,
+  saveCloudProduct,
+  saveCloudSettings,
+  saveStoreCart,
+  unlockCloudPremium,
+} from './lib/storeService';
 import { CatalogScreen } from './components/CatalogScreen';
 import { CartScreen } from './components/CartScreen';
 import { AdminScreen } from './components/AdminScreen';
 import { PinGate } from './components/PinGate';
 import { PremiumScreen } from './components/PremiumScreen';
+import { MerchantAuthCard } from './components/MerchantAuthCard';
+
+function getUrlStoreParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const val = new URLSearchParams(window.location.search).get('tienda');
+  return val ? val.trim() : null;
+}
+
+function setUrlStoreParam(storeId: string | null): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  if (storeId) {
+    url.searchParams.set('tienda', storeId);
+  } else {
+    url.searchParams.delete('tienda');
+  }
+  window.history.replaceState({}, '', url.toString());
+}
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenId>('catalog');
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(() => getUrlStoreParam());
+  const [activeStore, setActiveStore] = useState<PublicStore | null>(null);
+  const [ownedStore, setOwnedStore] = useState<PublicStore | null>(null);
+  const [publishedStores, setPublishedStores] = useState<PublicStore[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [settings, setSettings] = useState<BusinessSettings>({ ...DEFAULT_SETTINGS });
+  const [premium, setPremium] = useState<PremiumState>({ isUnlocked: false });
   const [loading, setLoading] = useState(true);
-  const [cart, setCart] = useState<CartItem[]>(() => loadCart());
-  const [settings, setSettings] = useState<BusinessSettings>(() => {
-    try {
-      return loadSettings();
-    } catch {
-      return DEFAULT_SETTINGS;
-    }
-  });
-  const [premium, setPremium] = useState<PremiumState>(() => loadPremium());
+
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    loadStoreCart(getUrlStoreParam() || 'demo')
+  );
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const [adminInitialTab, setAdminInitialTab] = useState<'products' | 'settings'>('products');
 
   useEffect(() => {
-    let active = true;
-    loadProducts()
-      .then((loaded) => {
-        if (active) setProducts(loaded);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setOwnedStore(null);
+        setAdminUnlocked(false);
+      }
+    });
+    return unsubscribe;
   }, []);
 
+  const loadWorkspace = useCallback(
+    async (requestedStoreId: string | null, currentUser: User | null) => {
+      setLoading(true);
+      try {
+        const [pubList, userStore] = await Promise.all([
+          fetchPublishedStores(),
+          currentUser ? fetchOwnedStore(currentUser.uid) : Promise.resolve(null),
+        ]);
+
+        setPublishedStores(pubList);
+        setOwnedStore(userStore);
+
+        let targetStore: PublicStore | null = null;
+        if (requestedStoreId) {
+          targetStore = await fetchStoreById(requestedStoreId);
+        }
+        if (!targetStore && userStore) {
+          targetStore = userStore;
+        }
+        if (!targetStore && pubList.length > 0) {
+          targetStore = pubList[0];
+        }
+
+        if (!targetStore) {
+          setActiveStore(null);
+          setProducts(INITIAL_PRODUCTS);
+          setSettings({ ...DEFAULT_SETTINGS });
+          setPremium({ isUnlocked: false });
+          setCart(loadStoreCart('demo'));
+          return;
+        }
+
+        setActiveStore(targetStore);
+        setCart(loadStoreCart(targetStore.id));
+
+        const isStoreOwner = Boolean(currentUser && targetStore.ownerUid === currentUser.uid);
+        const [storeProducts, priv] = await Promise.all([
+          fetchStoreProducts(targetStore.id),
+          isStoreOwner ? fetchPrivateSettings(targetStore.id) : Promise.resolve(null),
+        ]);
+
+        setProducts(storeProducts);
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          businessName: targetStore.businessName,
+          whatsappPhone: targetStore.whatsappPhone,
+          currency: targetStore.currency,
+          customOrderTemplate: targetStore.customOrderTemplate,
+          isPublished: targetStore.isPublished,
+          ...(priv?.settings || {}),
+        });
+        setPremium({
+          isUnlocked: targetStore.isPremium || Boolean(priv?.premium.isUnlocked),
+          activationCode: priv?.premium.activationCode,
+          unlockedAt: priv?.premium.unlockedAt,
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    saveCart(cart);
-  }, [cart]);
+    if (!authReady) return;
+    void loadWorkspace(selectedStoreId, user);
+  }, [authReady, selectedStoreId, user, loadWorkspace]);
+
+  // If the signed-in user enters Admin or Premium while viewing another store, switch to their own store if they have one
+  useEffect(() => {
+    if (
+      (screen === 'admin' || screen === 'premium') &&
+      user &&
+      ownedStore &&
+      activeStore?.id !== ownedStore.id
+    ) {
+      setSelectedStoreId(ownedStore.id);
+      setUrlStoreParam(ownedStore.id);
+    }
+  }, [screen, user, ownedStore, activeStore]);
+
+  const cartStorageKey = activeStore?.id || 'demo';
+  useEffect(() => {
+    saveStoreCart(cartStorageKey, cart);
+  }, [cartStorageKey, cart]);
 
   useEffect(() => {
     document.title = settings.businessName
@@ -66,6 +182,56 @@ export default function App() {
       0
     );
   }, [cart, products]);
+
+  const isOwnerOfActiveStore = Boolean(user && activeStore && activeStore.ownerUid === user.uid);
+
+  const handleSelectStore = (storeId: string) => {
+    setSelectedStoreId(storeId);
+    setUrlStoreParam(storeId);
+    setAdminUnlocked(false);
+  };
+
+  const handleSignIn = async () => {
+    setAuthError('');
+    setAuthSubmitting(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch {
+      setAuthError('No se pudo iniciar sesión con Google. Inténtalo de nuevo.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setAdminUnlocked(false);
+  };
+
+  const handleCreateStore = async (params: {
+    businessName: string;
+    whatsappPhone: string;
+    currency: string;
+    includeStarterProducts: boolean;
+  }) => {
+    if (!user) return;
+    setAuthError('');
+    setAuthSubmitting(true);
+    try {
+      const created = await createCloudStore({
+        uid: user.uid,
+        ...params,
+      });
+      setSelectedStoreId(created.id);
+      setUrlStoreParam(created.id);
+      setAdminUnlocked(true);
+      await loadWorkspace(created.id, user);
+    } catch {
+      setAuthError('No se pudo crear la tienda en la nube. Inténtalo de nuevo.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
 
   const handleAddToCart = (productId: string) => {
     setCart((prev) => {
@@ -99,11 +265,11 @@ export default function App() {
     setCart([]);
   };
 
-  const handleSaveProduct = async (product: Product) => {
-    await upsertProduct(product);
+  const handleSaveProduct = async (product: Product, isNew: boolean) => {
+    if (!activeStore || !user) return;
+    await saveCloudProduct(activeStore.id, user.uid, product, isNew);
     setProducts((prev) => {
-      const exists = prev.some((p) => p.id === product.id);
-      if (exists) {
+      if (!isNew) {
         return prev.map((p) => (p.id === product.id ? product : p));
       }
       return [...prev, product];
@@ -111,24 +277,41 @@ export default function App() {
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    await removeProduct(productId);
+    if (!activeStore) return;
+    await deleteCloudProduct(activeStore.id, productId);
     setProducts((prev) => prev.filter((p) => p.id !== productId));
     setCart((prev) => prev.filter((item) => item.productId !== productId));
   };
 
-  const handleUpdateSettings = (next: BusinessSettings) => {
+  const handleUpdateSettings = async (next: BusinessSettings) => {
+    if (!activeStore) return;
+    await saveCloudSettings(activeStore.id, next, premium.isUnlocked);
     setSettings(next);
-    saveSettings(next);
+    setActiveStore((prev) =>
+      prev
+        ? {
+            ...prev,
+            businessName: next.businessName,
+            whatsappPhone: next.whatsappPhone,
+            currency: next.currency,
+            customOrderTemplate: next.customOrderTemplate,
+            isPublished: next.isPublished,
+          }
+        : prev
+    );
+    const updatedList = await fetchPublishedStores();
+    setPublishedStores(updatedList);
   };
 
-  const handleUnlockPremium = (activationCode: string) => {
-    const next: PremiumState = {
+  const handleUnlockPremium = async (activationCode: string) => {
+    if (!activeStore) return;
+    const unlockedAt = await unlockCloudPremium(activeStore.id, activationCode);
+    setPremium({
       isUnlocked: true,
       activationCode,
-      unlockedAt: Date.now(),
-    };
-    setPremium(next);
-    savePremium(next);
+      unlockedAt,
+    });
+    setActiveStore((prev) => (prev ? { ...prev, isPremium: true } : prev));
   };
 
   const navigate = (nextScreen: ScreenId, options?: { adminTab?: 'products' | 'settings' }) => {
@@ -198,7 +381,7 @@ export default function App() {
       </header>
 
       <main className="flex-1">
-        {loading ? (
+        {loading || !authReady ? (
           <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-10">
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -221,7 +404,10 @@ export default function App() {
             products={products}
             cart={cart}
             settings={settings}
-            isPremium={premium.isUnlocked}
+            activeStoreId={activeStore?.id ?? null}
+            publishedStores={publishedStores}
+            isPreviewDemo={!activeStore}
+            onSelectStore={handleSelectStore}
             onAddToCart={handleAddToCart}
             onUpdateQty={handleUpdateQty}
             onGoToCart={() => navigate('cart')}
@@ -239,9 +425,33 @@ export default function App() {
             onBackToCatalog={() => navigate('catalog')}
           />
         ) : screen === 'admin' ? (
-          adminUnlocked ? (
+          !user ? (
+            <MerchantAuthCard
+              mode="signin"
+              authError={authError}
+              submitting={authSubmitting}
+              onSignIn={handleSignIn}
+              onCreateStore={handleCreateStore}
+            />
+          ) : !ownedStore ? (
+            <MerchantAuthCard
+              mode="create"
+              userEmail={user.email}
+              authError={authError}
+              submitting={authSubmitting}
+              onSignIn={handleSignIn}
+              onCreateStore={handleCreateStore}
+              onSignOut={handleSignOut}
+            />
+          ) : !isOwnerOfActiveStore || !activeStore ? (
+            <div className="max-w-md mx-auto px-4 pt-12 text-center">
+              <p className="text-sm text-stone-600">Cargando tu tienda...</p>
+            </div>
+          ) : adminUnlocked ? (
             <AdminScreen
-              key={adminInitialTab}
+              key={`${activeStore.id}-${adminInitialTab}`}
+              user={user}
+              storeId={activeStore.id}
               products={products}
               settings={settings}
               premium={premium}
@@ -250,6 +460,7 @@ export default function App() {
               onDeleteProduct={handleDeleteProduct}
               onUpdateSettings={handleUpdateSettings}
               onLockAdmin={() => setAdminUnlocked(false)}
+              onSignOut={handleSignOut}
               onGoToPremium={() => navigate('premium')}
             />
           ) : (
@@ -263,6 +474,7 @@ export default function App() {
             settings={settings}
             premium={premium}
             productCount={products.length}
+            isOwner={isOwnerOfActiveStore}
             onUnlockPremium={handleUnlockPremium}
             onGoToSettings={() => navigate('admin', { adminTab: 'settings' })}
           />
@@ -272,7 +484,11 @@ export default function App() {
       <footer className="hidden md:block border-t border-stone-200/80 bg-[#FAF9F6] py-6">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 text-xs text-stone-500">
           <span>{settings.businessName} · Pedidos directos por WhatsApp</span>
-          <span>Datos guardados localmente en este dispositivo</span>
+          <span>
+            {activeStore
+              ? 'Catálogo sincronizado en la nube para clientes'
+              : 'Vista previa · Publica tu catálogo en Admin'}
+          </span>
         </div>
       </footer>
 

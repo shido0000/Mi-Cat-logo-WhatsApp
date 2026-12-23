@@ -4,6 +4,7 @@ export type CountryMode = 'auto' | 'CU' | 'OTHER';
 
 export interface Product {
   id: string;
+  ownerUid?: string;
   name: string;
   price: number;
   category: string;
@@ -18,6 +19,17 @@ export interface CartItem {
   quantity: number;
 }
 
+export interface PublicStore {
+  id: string;
+  ownerUid: string;
+  businessName: string;
+  whatsappPhone: string;
+  currency: string;
+  customOrderTemplate: string;
+  isPremium: boolean;
+  isPublished: boolean;
+}
+
 export interface BusinessSettings {
   businessName: string;
   whatsappPhone: string;
@@ -30,6 +42,7 @@ export interface BusinessSettings {
   countryOverride: CountryMode;
   customOrderTemplate: string;
   premiumPlanLabel: string;
+  isPublished: boolean;
 }
 
 export interface PremiumState {

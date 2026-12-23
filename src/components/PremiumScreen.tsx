@@ -20,7 +20,8 @@ interface PremiumScreenProps {
   settings: BusinessSettings;
   premium: PremiumState;
   productCount: number;
-  onUnlockPremium: (code: string) => void;
+  isOwner: boolean;
+  onUnlockPremium: (code: string) => Promise<void> | void;
   onGoToSettings: () => void;
 }
 
@@ -28,11 +29,13 @@ export function PremiumScreen({
   settings,
   premium,
   productCount,
+  isOwner,
   onUnlockPremium,
   onGoToSettings,
 }: PremiumScreenProps) {
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState('');
+  const [activating, setActivating] = useState(false);
   const [copiedField, setCopiedField] = useState<'card' | 'phone' | null>(null);
 
   const country = useMemo(
@@ -315,12 +318,23 @@ export function PremiumScreen({
                 spellCheck={false}
                 className="flex-1 h-12 px-4 rounded-xl bg-[#FAF9F6] border border-stone-200 font-mono text-base tracking-[0.14em] uppercase text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#1B5E42]/25 focus:border-[#1B5E42]"
               />
-              <button
-                type="submit"
-                className="min-h-[48px] px-6 rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Activar Premium
-              </button>
+              {isOwner ? (
+                <button
+                  type="submit"
+                  disabled={activating}
+                  className="min-h-[48px] px-6 rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {activating ? 'Activando...' : 'Activar Premium'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onGoToSettings}
+                  className="min-h-[48px] px-6 rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Entrar como dueño
+                </button>
+              )}
             </div>
             {codeError && (
               <p className="text-xs font-medium text-red-600" role="alert">

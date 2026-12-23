@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   countryOverride: 'auto',
   customOrderTemplate: DEFAULT_ORDER_TEMPLATE,
   premiumPlanLabel: 'Pago único · Activación permanente',
+  isPublished: true,
 };
 
 export const INITIAL_PRODUCTS: Product[] = [

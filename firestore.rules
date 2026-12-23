@@ -1,0 +1,319 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'jonyperez1099@gmail.com';
+    }
+
+    function storeExists(storeId) {
+      return exists(/databases/$(database)/documents/stores/$(storeId));
+    }
+
+    function getStore(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)).data;
+    }
+
+    function isValidStoreSchema(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'businessName',
+          'whatsappPhone',
+          'currency',
+          'customOrderTemplate',
+          'isPremium',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'businessName',
+          'whatsappPhone',
+          'currency',
+          'customOrderTemplate',
+          'isPremium',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.businessName is string
+        && data.businessName.size() >= 1
+        && data.businessName.size() <= 80
+        && data.whatsappPhone is string
+        && data.whatsappPhone.size() <= 25
+        && data.currency is string
+        && data.currency.size() >= 1
+        && data.currency.size() <= 8
+        && data.customOrderTemplate is string
+        && data.customOrderTemplate.size() <= 800
+        && data.isPremium is bool
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductSchema(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'name',
+          'price',
+          'category',
+          'description',
+          'imageDataUrl',
+          'imageSizeKb',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'name',
+          'price',
+          'category',
+          'description',
+          'imageDataUrl',
+          'imageSizeKb',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 10000000
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 50
+        && data.description is string
+        && data.description.size() <= 200
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() <= 180000
+        && data.imageSizeKb is number
+        && data.imageSizeKb >= 0
+        && data.imageSizeKb <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateSettingsSchema(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'adminPin',
+          'paypalUrl',
+          'cubaCardNumber',
+          'cubaPaymentPhone',
+          'cubaInstructions',
+          'countryOverride',
+          'activationCode',
+          'premiumPlanLabel',
+          'unlockedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'adminPin',
+          'paypalUrl',
+          'cubaCardNumber',
+          'cubaPaymentPhone',
+          'cubaInstructions',
+          'countryOverride',
+          'activationCode',
+          'premiumPlanLabel',
+          'unlockedAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.adminPin is string
+        && data.adminPin.size() == 4
+        && data.adminPin.matches('^[0-9]{4}$')
+        && data.paypalUrl is string
+        && data.paypalUrl.size() <= 300
+        && data.cubaCardNumber is string
+        && data.cubaCardNumber.size() <= 40
+        && data.cubaPaymentPhone is string
+        && data.cubaPaymentPhone.size() <= 25
+        && data.cubaInstructions is string
+        && data.cubaInstructions.size() <= 600
+        && data.countryOverride is string
+        && (data.countryOverride == 'auto' || data.countryOverride == 'CU' || data.countryOverride == 'OTHER')
+        && data.activationCode is string
+        && data.activationCode.size() <= 20
+        && data.premiumPlanLabel is string
+        && data.premiumPlanLabel.size() <= 80
+        && data.unlockedAt is number
+        && data.unlockedAt >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    match /stores/{storeId} {
+      allow get: if isValidId(storeId)
+        && (resource == null
+          || existing().isPublished == true
+          || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+          || isAdmin());
+
+      allow list: if resource.data.isPublished == true
+        || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(storeId)
+        && isValidStoreSchema(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(storeId)
+        && isValidStoreSchema(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName',
+          'whatsappPhone',
+          'currency',
+          'customOrderTemplate',
+          'isPremium',
+          'isPublished',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(storeId)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      match /products/{productId} {
+        allow get: if isValidId(storeId)
+          && isValidId(productId)
+          && storeExists(storeId)
+          && (getStore(storeId).isPublished == true
+            || (isVerifiedUser() && getStore(storeId).ownerUid == request.auth.uid)
+            || isAdmin());
+
+        allow list: if isValidId(storeId)
+          && storeExists(storeId)
+          && (getStore(storeId).isPublished == true
+            || (isVerifiedUser() && getStore(storeId).ownerUid == request.auth.uid)
+            || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && isValidProductSchema(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin());
+
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && isValidProductSchema(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'price',
+            'category',
+            'description',
+            'imageDataUrl',
+            'imageSizeKb',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin());
+      }
+
+      match /private/{docId} {
+        allow get: if isVerifiedUser()
+          && isValidId(storeId)
+          && docId == 'settings'
+          && storeExists(storeId)
+          && (resource == null
+            || getStore(storeId).ownerUid == request.auth.uid
+            || isAdmin());
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && docId == 'settings'
+          && isValidPrivateSettingsSchema(incoming())
+          && incoming().ownerUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin());
+
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && docId == 'settings'
+          && isValidPrivateSettingsSchema(incoming())
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().updatedAt == request.time
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'adminPin',
+            'paypalUrl',
+            'cubaCardNumber',
+            'cubaPaymentPhone',
+            'cubaInstructions',
+            'countryOverride',
+            'activationCode',
+            'premiumPlanLabel',
+            'unlockedAt',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(storeId)
+          && docId == 'settings'
+          && storeExists(storeId)
+          && (getStore(storeId).ownerUid == request.auth.uid || isAdmin());
+      }
+    }
+  }
+}

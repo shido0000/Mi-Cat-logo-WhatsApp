@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Minus, Plus, Search, ShoppingBag, X } from 'lucide-react';
-import { BusinessSettings, CartItem, Product } from '../types';
+import { Check, Minus, Plus, Search, Share2, ShoppingBag, Store, X } from 'lucide-react';
+import { BusinessSettings, CartItem, Product, PublicStore } from '../types';
 import { formatMoney } from '../lib/whatsapp';
+import { getStoreUrl } from '../lib/storeService';
 import { ProductImage } from './ProductImage';
 
 interface CatalogScreenProps {
   products: Product[];
   cart: CartItem[];
   settings: BusinessSettings;
-  isPremium: boolean;
+  activeStoreId: string | null;
+  publishedStores: PublicStore[];
+  isPreviewDemo: boolean;
+  onSelectStore: (storeId: string) => void;
   onAddToCart: (productId: string) => void;
   onUpdateQty: (productId: string, delta: number) => void;
   onGoToCart: () => void;
@@ -19,6 +23,10 @@ export function CatalogScreen({
   products,
   cart,
   settings,
+  activeStoreId,
+  publishedStores,
+  isPreviewDemo,
+  onSelectStore,
   onAddToCart,
   onUpdateQty,
   onGoToCart,
@@ -26,6 +34,7 @@ export function CatalogScreen({
 }: CatalogScreenProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todas');
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(products.map((p) => p.category.trim()).filter(Boolean)));
@@ -68,42 +77,113 @@ export function CatalogScreen({
     return { totalCount: count, totalAmount: sum };
   }, [cart, products]);
 
+  const handleCopyStoreLink = async () => {
+    if (!activeStoreId) return;
+    try {
+      await navigator.clipboard.writeText(getStoreUrl(activeStoreId));
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2200);
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
+
   return (
     <div className="animate-gentle-in pb-28 md:pb-16">
       <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-4">
+        {isPreviewDemo && (
+          <div className="mb-5 rounded-2xl bg-[#EBF2EE] border border-[#1B5E42]/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm text-stone-800 leading-relaxed">
+              Este es el catálogo de ejemplo. Crea y publica tu tienda en la nube para que
+              cualquier cliente vea tus productos y te escriba por WhatsApp.
+            </p>
+            <button
+              type="button"
+              onClick={onGoToAdmin}
+              className="min-h-[40px] px-4 rounded-xl bg-[#1B5E42] text-white text-sm font-semibold hover:bg-[#144832] whitespace-nowrap self-start sm:self-auto cursor-pointer"
+            >
+              Publicar mi catálogo
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-stone-200/80">
           <div className="max-w-xl">
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-stone-900 leading-[1.15] [text-wrap:balance]">
-              {settings.businessName}
-            </h1>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-stone-900 leading-[1.15] [text-wrap:balance]">
+                {settings.businessName}
+              </h1>
+              {activeStoreId && (
+                <button
+                  type="button"
+                  onClick={handleCopyStoreLink}
+                  className="min-h-[36px] px-3 rounded-lg bg-[#F3F1EC] text-stone-700 hover:bg-stone-200/80 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#1B5E42]" />
+                      <span>Enlace copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Compartir tienda</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
             <p className="mt-1.5 text-sm sm:text-base text-stone-600 leading-relaxed">
               Elige tus productos favoritos y envía tu pedido listo por WhatsApp.
             </p>
           </div>
 
-          <div className="relative w-full md:w-72 shrink-0">
-            <Search
-              className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar producto..."
-              aria-label="Buscar producto por nombre"
-              className="w-full h-11 pl-10 pr-9 rounded-xl bg-white border border-stone-200 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#1B5E42]/25 focus:border-[#1B5E42] transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Limpiar búsqueda"
-                className="w-8 h-8 flex items-center justify-center rounded-lg text-stone-400 hover:text-stone-700 absolute right-1.5 top-1/2 -translate-y-1/2"
-              >
-                <X className="w-4 h-4" />
-              </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto shrink-0">
+            {publishedStores.length > 1 && (
+              <div className="relative">
+                <Store
+                  className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <select
+                  aria-label="Cambiar de comercio"
+                  value={activeStoreId || ''}
+                  onChange={(e) => onSelectStore(e.target.value)}
+                  className="w-full sm:w-48 h-11 pl-9 pr-3 rounded-xl bg-white border border-stone-200 text-sm text-stone-800 focus:outline-none focus:ring-2 focus:ring-[#1B5E42]/25 focus:border-[#1B5E42]"
+                >
+                  {publishedStores.map((store) => (
+                    <option key={store.id} value={store.id}>
+                      {store.businessName}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
+
+            <div className="relative w-full md:w-64">
+              <Search
+                className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar producto..."
+                aria-label="Buscar producto por nombre"
+                className="w-full h-11 pl-10 pr-9 rounded-xl bg-white border border-stone-200 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-[#1B5E42]/25 focus:border-[#1B5E42] transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Limpiar búsqueda"
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-stone-400 hover:text-stone-700 absolute right-1.5 top-1/2 -translate-y-1/2"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
